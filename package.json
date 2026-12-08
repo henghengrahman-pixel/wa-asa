@@ -1,0 +1,44 @@
+{
+  "name": "panel-whatsapp",
+  "private": true,
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint app lib scripts worker tests",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "node --import tsx scripts/migrate.ts",
+    "admin:setup": "node --import tsx scripts/setup.ts",
+    "worker": "node --import tsx worker/index.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:integration": "node --import tsx --test tests/integration.ts",
+    "admin:bootstrap": "node --import tsx scripts/bootstrap.ts"
+  },
+  "dependencies": {
+    "next": "^16.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "pg": "^8.16.0",
+    "csv-parse": "^6.1.0",
+    "libphonenumber-js": "^1.12.0",
+    "lucide-react": "^0.577.0",
+    "qrcode": "^1.5.4",
+    "tsx": "^4.21.0",
+    "whatsapp-web.js": "^1.34.8",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/pg": "^8",
+    "@types/qrcode": "^1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "^16.2.0",
+    "typescript": "^5.9"
+  }
+}
