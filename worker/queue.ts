@@ -43,7 +43,7 @@ export async function sendNext(adapter:Adapter, revision:string, connected:()=>b
   if (!connected()) return false;
   const {rows:[first]} = await db.query<Job & {delivery_mode:string|null}>(`SELECT m.id,m.phone,m.body,m.campaign_id,c.delivery_mode FROM messages m
     LEFT JOIN campaigns c ON c.id=m.campaign_id WHERE m.status='queued'
-      AND (c.id IS NULL OR c.scheduled_at<=now()) ORDER BY m.created_at,m.id LIMIT 1`);
+      AND (c.id IS NULL OR (c.cancelled_at IS NULL AND c.scheduled_at<=now())) ORDER BY m.created_at,m.id LIMIT 1`);
   if (!first) return false;
   if (first.delivery_mode !== "parallel") return sendJob(first,adapter,revision,connected);
   const {rows} = await db.query<Job>(`SELECT id,phone,body,campaign_id FROM messages
@@ -66,6 +66,8 @@ async function sendJob(job:Job,adapter:Adapter,revision:string,connected:()=>boo
     const state = await client.query("SELECT 1 FROM connection WHERE revision=$1 AND state='online' AND enabled AND command IS NULL",[revision]);
     if (!state.rowCount || !connected()) return false;
     if (job.campaign_id) {
+      const campaign = await client.query("SELECT 1 FROM campaigns WHERE id=$1 AND cancelled_at IS NULL FOR SHARE",[job.campaign_id]);
+      if (!campaign.rowCount) return false;
       const consent = await client.query(`SELECT 1 FROM contacts WHERE phone=$1 AND consent_at IS NOT NULL
         AND opted_out_at IS NULL AND deleted_at IS NULL FOR UPDATE`,[job.phone]);
       if (!consent.rowCount) {
@@ -79,7 +81,14 @@ async function sendJob(job:Job,adapter:Adapter,revision:string,connected:()=>boo
   });
   if (!started || !recipient) return true;
   if (!connected()) {
-    await db.query("UPDATE messages SET status='queued',attempted_at=NULL WHERE id=$1 AND status='sending'",[job.id]);
+    await transaction(async client => {
+      const campaign = job.campaign_id
+        ? await client.query("SELECT cancelled_at FROM campaigns WHERE id=$1 FOR SHARE",[job.campaign_id])
+        : null;
+      const cancelled = Boolean(campaign?.rows[0]?.cancelled_at);
+      await client.query("UPDATE messages SET status=$2,attempted_at=NULL,error=$3 WHERE id=$1 AND status='sending'",
+        [job.id,cancelled ? "cancelled" : "queued",cancelled ? "Kampanye dibatalkan oleh admin." : null]);
+    });
     return false;
   }
   let waId;
