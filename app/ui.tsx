@@ -15,7 +15,7 @@ type Status=keyof typeof labels;
 type Contact={phone:string;name:string;consent_at:string|null;opted_out_at:string|null;consent_note:string};
 type Template={id:string;name:string;body:string};
 type Connection={state:string;image:string|null;code:string|null;detail:string|null;enabled:boolean};
-type Summary={id:string;name:string;scheduled_at:string;total:number;sent:number;invalid:number;failed:number;pending:number;review:number};
+type Summary={id:string;name:string;scheduled_at:string;total:number;sent:number;invalid:number;failed:number;pending:number;review:number;cancelled:number;cancelled_at:string|null};
 type ReportRow={phone:string;recipient_name:string;template_name:string;body:string;status:Status;error:string|null;wa_id:string|null;sent_at:string|null};
 const initialConnection:Connection={state:"offline",image:null,code:null,detail:null,enabled:true};
 
@@ -358,14 +358,33 @@ function Reports({connection,initialId}:{connection:ConnectionData;initialId?:st
   const campaigns=useData<Summary[]>("campaigns",[],true);
   const [id,setId]=useState(initialId??"");
   const [status,setStatus]=useState("");
+  const [cancelTarget,setCancelTarget]=useState<Summary|null>(null);
+  const action=useAction();
+  const [notice,setNotice]=useState("");
+  function cancelCampaign() {
+    if(!cancelTarget)return;
+    void action.run(async()=>{
+      const result=await api<{cancelled:number}>("campaign-cancel",{id:cancelTarget.id});
+      setNotice(result.cancelled ? result.cancelled+" pesan dalam antrean dibatalkan." : "Tidak ada pesan tersisa yang bisa dibatalkan.");
+      setCancelTarget(null);
+      campaigns.refresh();
+    });
+  }
   const selected=campaigns.data.find(row=>row.id===id)??(!id?campaigns.data[0]:undefined);
   const endpoint=selected?"report?id="+encodeURIComponent(selected.id)+"&status="+encodeURIComponent(status):"";
   return <div className="stack"><div className="top-grid"><div><Title>Laporan Pengiriman</Title><Metrics rows={selected?[selected]:campaigns.data}/></div><ConnectionCard connection={connection}/></div>
-    <Card><div className="spread"><h2>Detail Pengiriman</h2>{endpoint&&<a className="button" href={"/api/"+endpoint+"&csv=1"}><Download size={17}/> Ekspor CSV</a>}</div>
+    <Card><div className="spread"><h2>Detail Pengiriman</h2><div className="actions">
+      {selected&&selected.pending>0&&!selected.cancelled_at&&<button className="danger" disabled={action.busy} onClick={()=>{setNotice("");setCancelTarget(selected);}}>Batalkan Sisa Pengiriman</button>}
+      {endpoint&&<a className="button" href={"/api/"+endpoint+"&csv=1"}><Download size={17}/> Ekspor CSV</a>}</div></div>
       <div className="filters"><label>Kampanye<select value={selected?.id??""} onChange={e=>setId(e.target.value)}><option value="" disabled>Pilih kampanye</option>{campaigns.data.map(row=><option key={row.id} value={row.id}>{row.name} · {timestamp(row.scheduled_at)}</option>)}</select></label>
       <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">Semua status</option>{Object.entries(labels).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label></div>
-      <Feedback error={campaigns.error}/>
-      {selected&&<p className="muted">{selected.total} penerima · {selected.pending} dalam antrean/pengiriman · {selected.review} perlu dicek · Jadwal {timestamp(selected.scheduled_at)} WIB</p>}
+      <Feedback error={campaigns.error} notice={notice}/>
+      {cancelTarget&&<Dialog title="Batalkan sisa pengiriman?" close={()=>{if(!action.busy)setCancelTarget(null);}}>
+        <p>Pesan yang masih dalam antrean kampanye {cancelTarget.name} akan dibatalkan. Hasil pesan yang sudah dikirim atau masih diproses tetap dicatat.</p>
+        <Feedback error={action.error}/>
+        <div className="actions"><button onClick={()=>setCancelTarget(null)} disabled={action.busy}>Kembali</button><button className="danger" onClick={cancelCampaign} disabled={action.busy}>Batalkan Sisa Pengiriman</button></div>
+      </Dialog>}
+      {selected&&<p className="muted">{selected.total} penerima · {selected.pending} dalam antrean/pengiriman · {selected.review} perlu dicek · {selected.cancelled} dibatalkan · Jadwal {timestamp(selected.scheduled_at)} WIB</p>}
       {endpoint?<ReportTable key={endpoint} endpoint={endpoint}/>:<Empty>{campaigns.loaded?"Belum ada kampanye untuk ditampilkan.":"Memuat kampanye…"}</Empty>}
     </Card><div className="split"><Card><div className="spread"><h2><Users/> Kontak</h2><Link className="button primary" href="/kontak?mode=add"><Plus size={17}/> Tambah Kontak</Link></div></Card><Card><div className="spread"><h2><FileText/> Template Pesan</h2><Link className="button primary" href="/template"><Plus size={17}/> Kelola Template</Link></div></Card></div>
   </div>;
