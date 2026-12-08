@@ -207,6 +207,27 @@ test("integrasi HTTP, PostgreSQL, SSE, dan antrean",async t=>{
     assert.equal((await request("clear-data",{target:"session",confirmed:true})).queued,true);
     assert.equal((await db.query("SELECT command FROM connection")).rows[0].command,"disconnect");
   });
+  await t.test("pembatalan kampanye menjaga pesan terkirim dan menghentikan antrean",async()=>{
+    const recipients=["+6285712345701","+6285712345702"];
+    const created=await request("campaign",{name:"Uji batal",phones:recipients,
+      templateIds:[templateId],random:false,requestId:crypto.randomUUID()});
+    const {rows:[state]}=await db.query("UPDATE connection SET command=NULL,enabled=true,state='online' RETURNING revision");
+    let sends=0;
+    const fake:Adapter={async start(){},async close(){},async findRecipient(phone){return phone;},
+      async send(){sends++;return "cancel-test-"+sends;}};
+    await sendNext(fake,state.revision,()=>true);
+    fake.findRecipient=async phone=>{
+      const result=await request("campaign-cancel",{id:created.id});
+      assert.equal(result.cancelled,1);
+      return phone;
+    };
+    await sendNext(fake,state.revision,()=>true);
+    assert.equal(sends,1);
+    const rows=await request("report?id="+created.id);
+    assert.deepEqual(rows.map((row:{status:string})=>row.status).sort(),["cancelled","sent"]);
+    assert.equal((await request("campaign-cancel",{id:created.id})).cancelled,0);
+    assert.equal(await sendNext(fake,state.revision,()=>true),false);
+  });
   await t.test("ganti password membatalkan sesi, login ulang, logout",async()=>{
     const next=password+"-baru";
     await request("password",{current:password,next});
