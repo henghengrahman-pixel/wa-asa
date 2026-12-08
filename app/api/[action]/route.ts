@@ -39,12 +39,13 @@ export async function GET(req: NextRequest, context: Context) {
     case "templates":
       return json((await db.query("SELECT * FROM templates ORDER BY name,id")).rows);
     case "campaigns":
-      return json((await db.query(`SELECT c.id,c.name,c.scheduled_at,c.created_at,count(m.id)::int AS total,
+      return json((await db.query(`SELECT c.id,c.name,c.scheduled_at,c.created_at,c.cancelled_at,count(m.id)::int AS total,
         count(*) FILTER(WHERE m.status IN ('sent','delivered','read'))::int AS sent,
         count(*) FILTER(WHERE m.status='invalid')::int AS invalid,
         count(*) FILTER(WHERE m.status='failed')::int AS failed,
         count(*) FILTER(WHERE m.status IN ('queued','sending'))::int AS pending,
-        count(*) FILTER(WHERE m.status='review')::int AS review
+        count(*) FILTER(WHERE m.status='review')::int AS review,
+        count(*) FILTER(WHERE m.status='cancelled')::int AS cancelled
         FROM campaigns c LEFT JOIN messages m ON m.campaign_id=c.id WHERE c.report_reset_at IS NULL GROUP BY c.id ORDER BY c.created_at DESC`)).rows);
     case "report": {
       const id = z.uuid().safeParse(p.get("id"));
@@ -218,6 +219,19 @@ export async function POST(req: NextRequest, context: Context) {
         break;
       }
       case "preview": return json(await preview(draftSchema.parse(body)));
+      case "campaign-cancel": {
+        const {id} = z.object({id:z.uuid()}).parse(body);
+        return transaction(async client => {
+          const {rows:[campaign]} = await client.query(
+            "SELECT cancelled_at FROM campaigns WHERE id=$1 AND report_reset_at IS NULL FOR UPDATE",[id]);
+          if (!campaign) return fail("Kampanye tidak ditemukan.",404);
+          if (campaign.cancelled_at) return json({cancelled:0});
+          const result = await client.query(`UPDATE messages SET status='cancelled',error='Kampanye dibatalkan oleh admin.'
+            WHERE campaign_id=$1 AND status='queued'`,[id]);
+          if (result.rowCount) await client.query("UPDATE campaigns SET cancelled_at=now() WHERE id=$1",[id]);
+          return json({cancelled:result.rowCount});
+        });
+      }
       case "campaign": {
         const data = draftSchema.parse(body);
         const date = data.schedule ? jakartaSchedule(data.schedule) : null;
