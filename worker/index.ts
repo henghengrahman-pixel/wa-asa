@@ -7,6 +7,7 @@ import { recordReceipt, recoverInterrupted, sendNext, storeIncoming, parallelLim
 let adapter: Adapter | undefined;
 let generation = 0;
 let online = false;
+let requiresPairing = false;
 let lastBeat = 0;
 let revision = "";
 let stopping = false;
@@ -48,7 +49,7 @@ async function start(phone?:string) {
   const version = ++generation;
   const currentRevision = revision;
   startAt = Date.now();
-  const isCurrent = () => version === generation && !stopping;
+  const isCurrent = () => version === generation && !stopping && !requiresPairing;
   await db.query("UPDATE connection SET state='waiting',detail=NULL WHERE revision=$1",[currentRevision]);
   adapter = whatsappAdapter({
     pairing(kind,value) {
@@ -72,7 +73,10 @@ async function start(phone?:string) {
       if (!isCurrent()) return;
       online = false;
       startAt = 0;
-      if (relink) retryAt = 0;
+      if (relink) {
+        requiresPairing = true;
+        retryAt = 0;
+      }
       console.warn("[WA] Terputus",reason,relink?"perlu pairing ulang":scheduleReconnect());
       guarded(db.query("UPDATE connection SET state=$2,qr=NULL,pair_code=NULL,expires_at=NULL WHERE revision=$1",
         [currentRevision,relink?"relink":"offline"]));
@@ -86,7 +90,7 @@ async function start(phone?:string) {
     startAt = 0;
     const kind = error instanceof Error && /^[A-Za-z0-9_]{1,48}$/.test(error.name) ? error.name : "UnknownError";
     console.warn("[WA] Gagal membuka WhatsApp Web",kind,scheduleReconnect());
-    guarded(db.query(`UPDATE connection SET state='offline',qr=NULL,pair_code=NULL,expires_at=NULL,
+    guarded(db.query(`UPDATE connection SET state=CASE WHEN state='relink' THEN state ELSE 'offline' END,qr=NULL,pair_code=NULL,expires_at=NULL,
       detail='Koneksi WhatsApp belum siap. Worker akan mencoba menyambung kembali.' WHERE revision=$1`,[currentRevision]));
   });
 }
@@ -98,7 +102,7 @@ async function main() {
   if (!(await lock.query("SELECT pg_try_advisory_lock(51002) AS acquired")).rows[0].acquired) throw new Error("Worker aktif sudah memegang antrean.");
   console.info("[Worker] Mulai. Direktori sesi WhatsApp",sessionPath, "| Paralel maksimum",parallelLimit);
   await recoverInterrupted();
-  await db.query("UPDATE connection SET state='offline',qr=NULL,pair_code=NULL,expires_at=NULL");
+  await db.query("UPDATE connection SET state=CASE WHEN state='relink' THEN state ELSE 'offline' END,qr=NULL,pair_code=NULL,expires_at=NULL");
   const server = createServer((req,res) => {
     if (req.url !== "/health") { res.writeHead(404).end(); return; }
     res.writeHead(!stopping && Date.now()-lastBeat < 15000 ? 200 : 503,{"Content-Type":"application/json"}).end(JSON.stringify({worker:!stopping && Date.now()-lastBeat < 15000}));
@@ -118,6 +122,7 @@ async function main() {
   while (!stopping) {
     const {rows:[state]} = await db.query("SELECT revision,command,command_phone,enabled,state FROM connection");
     if (state.command) {
+      requiresPairing = false;
       revision = state.revision;
       pairPhone = state.command === "number" ? state.command_phone : undefined;
       retryAt = 0;
@@ -134,6 +139,12 @@ async function main() {
       const claimed = await db.query("UPDATE connection SET command=NULL,command_phone=NULL WHERE revision=$1",[revision]);
       if (claimed.rowCount && state.enabled) await start(pairPhone);
       busySince = 0;
+    } else if (requiresPairing || state.state === "relink") {
+      if (adapter) {
+        busySince = Date.now();
+        await closeAdapter();
+        busySince = 0;
+      }
     } else if (state.enabled && (!adapter || (retryAt && Date.now()>=retryAt))) {
       revision = state.revision;
       retryAt = 0;
@@ -150,7 +161,7 @@ async function main() {
   }
   clearInterval(heartbeat);
   await closeAdapter();
-  await db.query("UPDATE connection SET state='offline',qr=NULL,pair_code=NULL,expires_at=NULL,heartbeat=NULL");
+  await db.query("UPDATE connection SET state=CASE WHEN state='relink' THEN state ELSE 'offline' END,qr=NULL,pair_code=NULL,expires_at=NULL,heartbeat=NULL");
   server.close();
   lock.release();
   await db.end();
