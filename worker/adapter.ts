@@ -44,9 +44,11 @@ export function whatsappAdapter(events: AdapterEvents, phone?: string): Adapter 
   client.on("code", value => events.pairing("code",value));
   let closing = false;
   let disconnected = false;
+  let terminalDisconnect = false;
   function notifyDisconnected(relink: boolean, reason: string) {
     ready = false;
-    if (closing || disconnected) return;
+    if (closing || terminalDisconnect || (disconnected && !relink)) return;
+    terminalDisconnect = relink;
     disconnected = true;
     events.disconnected(relink,reason);
   }
@@ -58,10 +60,11 @@ export function whatsappAdapter(events: AdapterEvents, phone?: string): Adapter 
     browser.once("disconnected",() => notifyDisconnected(false,"CHROMIUM_DISCONNECTED"));
   }
   client.on("ready", () => {
-    if (closing) return;
+    if (closing || terminalDisconnect) return;
+    watchBrowser();
+    if (ready) return;
     ready = true;
     disconnected = false;
-    watchBrowser();
     events.ready();
   });
   client.on("auth_failure", () => notifyDisconnected(true,"AUTH_FAILURE"));
